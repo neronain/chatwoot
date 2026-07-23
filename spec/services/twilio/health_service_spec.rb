@@ -1,0 +1,87 @@
+require 'rails_helper'
+
+NUMBER_INSTANCE = Twilio::REST::Api::V2010::AccountContext::IncomingPhoneNumberInstance
+NUMBER_LIST = Twilio::REST::Api::V2010::AccountContext::IncomingPhoneNumberList
+
+describe Twilio::HealthService do
+  include Rails.application.routes.url_helpers
+
+  let(:twilio_client) { instance_double(Twilio::REST::Client) }
+  let(:numbers_list) { instance_double(NUMBER_LIST) }
+
+  before do
+    allow(Twilio::REST::Client).to receive(:new).and_return(twilio_client)
+    allow(twilio_client).to receive(:incoming_phone_numbers).and_return(numbers_list)
+  end
+
+  describe '#perform' do
+    context 'with a phone number' do
+      let(:channel) { create(:channel_twilio_sms, :with_phone_number) }
+      let(:sms_url) { twilio_callback_index_url }
+      let(:sms_method) { 'POST' }
+
+      before do
+        allow(numbers_list).to receive(:list).and_return([instance_double(NUMBER_INSTANCE, sms_url: sms_url, sms_method: sms_method)])
+      end
+
+      it 'reports healthy when the messaging webhook points at chatwoot over POST' do
+        result = described_class.new(channel: channel).perform
+
+        expect(result[:status]).to eq('healthy')
+        expect(result[:webhooks]).to contain_exactly(hash_including(name: 'messaging', configured: true))
+      end
+
+      context 'when the messaging webhook points elsewhere' do
+        let(:sms_url) { 'https://demo.twilio.com/welcome/sms/reply' }
+
+        it 'reports misconfigured with the current url' do
+          result = described_class.new(channel: channel).perform
+
+          expect(result[:status]).to eq('misconfigured')
+          expect(result[:webhooks].first).to include(configured: false, expected: twilio_callback_index_url, actual: sms_url)
+        end
+      end
+
+      context 'when the number is missing from the twilio account' do
+        before { allow(numbers_list).to receive(:list).and_return([]) }
+
+        it 'raises' do
+          expect { described_class.new(channel: channel).perform }.to raise_error(/was not found/)
+        end
+      end
+    end
+
+    context 'with a messaging service' do
+      let(:channel) { create(:channel_twilio_sms) }
+      let(:messaging) { instance_double(Twilio::REST::Messaging) }
+      let(:services) { instance_double(Twilio::REST::Messaging::V1::ServiceContext) }
+      let(:use_inbound_webhook_on_number) { false }
+      let(:service) do
+        instance_double(Twilio::REST::Messaging::V1::ServiceInstance,
+                        inbound_request_url: twilio_callback_index_url, inbound_method: 'POST',
+                        use_inbound_webhook_on_number: use_inbound_webhook_on_number)
+      end
+
+      before do
+        allow(twilio_client).to receive(:messaging).and_return(messaging)
+        allow(messaging).to receive(:services).with(channel.messaging_service_sid).and_return(services)
+        allow(services).to receive(:fetch).and_return(service)
+      end
+
+      it 'checks the inbound request url of the messaging service' do
+        result = described_class.new(channel: channel).perform
+
+        expect(result[:status]).to eq('healthy')
+        expect(result[:webhooks].first).to include(name: 'messaging', configured: true)
+      end
+
+      context 'when the service still defers to the number webhook' do
+        let(:use_inbound_webhook_on_number) { true }
+
+        it 'reports misconfigured because twilio would bypass our inbound url' do
+          expect(described_class.new(channel: channel).perform[:status]).to eq('misconfigured')
+        end
+      end
+    end
+  end
+end

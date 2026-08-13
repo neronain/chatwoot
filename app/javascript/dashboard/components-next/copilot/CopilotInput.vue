@@ -1,9 +1,15 @@
 <script setup>
 import { ref, nextTick, onMounted } from 'vue';
 
-const emit = defineEmits(['send']);
+const props = defineProps({
+  onSend: {
+    type: Function,
+    required: true,
+  },
+});
 const message = ref('');
 const textareaRef = ref(null);
+const isSending = ref(false);
 
 const adjustHeight = () => {
   if (!textareaRef.value) return;
@@ -14,14 +20,21 @@ const adjustHeight = () => {
   textareaRef.value.style.height = `${textareaRef.value.scrollHeight}px`;
 };
 
-const sendMessage = () => {
-  if (message.value.trim()) {
-    emit('send', message.value);
-    message.value = '';
-    // Reset textarea height after sending
-    nextTick(() => {
-      adjustHeight();
-    });
+const sendMessage = async () => {
+  if (message.value.trim() && !isSending.value) {
+    isSending.value = true;
+    try {
+      const isSuccess = await props.onSend(message.value);
+      if (isSuccess) {
+        message.value = '';
+        // Reset textarea height after sending
+        nextTick(() => {
+          adjustHeight();
+        });
+      }
+    } finally {
+      isSending.value = false;
+    }
   }
 };
 

@@ -117,8 +117,10 @@ const sendMessage = async message => {
       });
       selectedCopilotThreadId.value = response.id;
     }
+    return true;
   } catch (error) {
     useAlert(error.message);
+    return false;
   }
 };
 
@@ -147,8 +149,8 @@ onMounted(() => {
       :conversation-inbox-type="conversationInboxType"
       :assistants="assistants"
       :active-assistant="activeAssistant"
+      :on-send-message="sendMessage"
       @set-assistant="setAssistant"
-      @send-message="sendMessage"
       @reset="handleReset"
     />
   </div>

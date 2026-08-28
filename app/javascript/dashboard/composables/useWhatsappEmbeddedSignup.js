@@ -26,6 +26,7 @@ export function useWhatsappEmbeddedSignup() {
     return new Promise((resolve, reject) => {
       let authCode = null;
       let businessData = null;
+      let isCoexistence = false;
       let settled = false;
       let messageHandler;
 
@@ -43,9 +44,10 @@ export function useWhatsappEmbeddedSignup() {
         if (!authCode || !businessData) return;
         settle(resolve, {
           code: authCode,
-          business_id: businessData.business_id,
+          business_id: businessData.business_id || '',
           waba_id: businessData.waba_id,
           phone_number_id: businessData.phone_number_id || '',
+          is_coexistence: isCoexistence,
         });
       };
 
@@ -54,11 +56,16 @@ export function useWhatsappEmbeddedSignup() {
           data.event === 'FINISH' ||
           data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING'
         ) {
+          // Keep the first terminal event: a coexistence FINISH must win over a
+          // later normal FINISH that can arrive before the auth code is known.
+          if (businessData) return;
           if (!isValidBusinessData(data.data)) {
             settle(reject, new Error('Invalid business data'));
             return;
           }
           businessData = data.data;
+          isCoexistence =
+            data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING';
           resolveIfReady();
         } else if (data.event === 'CANCEL') {
           settle(resolve, null);

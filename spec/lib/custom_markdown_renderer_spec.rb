@@ -92,6 +92,27 @@ describe CustomMarkdownRenderer do
         expect(output).to include('<video width="640" height="360" controls')
         expect(output).to include('<source src="https://example.com/video.mp4" type="video/mp4">')
       end
+
+      it 'sizes the video from a cw_video_width param without leaking it into the source' do
+        output = render_markdown_link("#{mp4_url}?cw_video_width=480px")
+        expect(output).to include('style="width: 480px; max-width: 100%; height: auto;"')
+        expect(output).to include('<source src="https://example.com/video.mp4" type="video/mp4">')
+      end
+
+      it 'merges the width into an embed root that already has a style attribute' do
+        output = render_markdown_link('https://www.youtube.com/watch?v=VIDEO_ID&cw_video_width=480px')
+        expect(output).to include('style="position: relative; padding-bottom: 62.5%; height: 0; width: 480px; max-width: 100%; height: auto;"')
+      end
+
+      it 'lets the saved width override a template width' do
+        output = render_markdown_link('https://app.arcade.software/share/ARCADE_ID?cw_video_width=480px')
+        expect(output).to include('width: 100%; width: 480px; max-width: 100%; height: auto;')
+      end
+
+      it 'keeps the sizing param out of captured embed ids' do
+        output = render_markdown_link('https://youtu.be/VIDEO_ID?cw_video_width=480px')
+        expect(output).to include('src="https://www.youtube-nocookie.com/embed/VIDEO_ID"')
+      end
     end
 
     context 'when link is a normal URL' do

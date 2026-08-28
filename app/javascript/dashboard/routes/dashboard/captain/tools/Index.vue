@@ -5,6 +5,8 @@ import { useMapGetter, useStore } from 'dashboard/composables/store';
 import { useAlert } from 'dashboard/composables';
 import { FEATURE_FLAGS } from 'dashboard/featureFlags';
 import { usePolicy } from 'dashboard/composables/usePolicy';
+import CustomToolsAPI from 'dashboard/api/captain/customTools';
+import { downloadFile } from 'dashboard/helper/downloadHelper';
 
 import PageLayout from 'dashboard/components-next/captain/PageLayout.vue';
 import CaptainPaywall from 'dashboard/components-next/captain/pageComponents/Paywall.vue';
@@ -12,6 +14,9 @@ import CustomToolsPageEmptyState from 'dashboard/components-next/captain/pageCom
 import CreateCustomToolDialog from 'dashboard/components-next/captain/pageComponents/customTool/CreateCustomToolDialog.vue';
 import CustomToolCard from 'dashboard/components-next/captain/pageComponents/customTool/CustomToolCard.vue';
 import DeleteDialog from 'dashboard/components-next/captain/pageComponents/DeleteDialog.vue';
+import ImportToolsetDialog from 'dashboard/components-next/captain/pageComponents/customTool/ImportToolsetDialog.vue';
+import Button from 'dashboard/components-next/button/Button.vue';
+import Policy from 'dashboard/components/policy.vue';
 import Dialog from 'dashboard/components-next/dialog/Dialog.vue';
 
 const store = useStore();
@@ -32,6 +37,7 @@ const showSoftLimitWarning = computed(
 
 const createDialogRef = ref(null);
 const deleteDialogRef = ref(null);
+const importDialogRef = ref(null);
 const disableDialogRef = ref(null);
 const selectedTool = ref(null);
 const dialogType = ref('');
@@ -89,10 +95,23 @@ const handleDelete = tool => {
   nextTick(() => deleteDialogRef.value.dialogRef.open());
 };
 
+const handleDownload = async tool => {
+  try {
+    const { data } = await CustomToolsAPI.exportToolset(tool.id);
+    downloadFile(`${tool.slug}.yml`, data, 'application/yaml');
+  } catch {
+    useAlert(t('CAPTAIN.CUSTOM_TOOLS.EXPORT.ERROR_MESSAGE'));
+  }
+};
+
+const openImportDialog = () => importDialogRef.value.dialogRef.open();
+
 const handleAction = ({ action, id }) => {
   const tool = customTools.value.find(item => item.id === id);
   if (action === 'edit') {
     handleEdit(tool);
+  } else if (action === 'download') {
+    handleDownload(tool);
   } else if (action === 'delete') {
     handleDelete(tool);
   }
@@ -199,6 +218,21 @@ onMounted(() => {
     @update:current-page="onPageChange"
     @click="openCreateDialog"
   >
+    <template #headerActions>
+      <Policy
+        v-if="!shouldShowPaywall(FEATURE_FLAGS.CAPTAIN_CUSTOM_TOOLS)"
+        :permissions="['administrator']"
+      >
+        <Button
+          variant="faded"
+          color="slate"
+          size="sm"
+          icon="i-lucide-upload"
+          :label="$t('CAPTAIN.CUSTOM_TOOLS.IMPORT.BUTTON')"
+          @click="openImportDialog"
+        />
+      </Policy>
+    </template>
     <template #paywall>
       <CaptainPaywall feature-prefix="CAPTAIN.CUSTOM_TOOLS" />
     </template>
@@ -253,6 +287,7 @@ onMounted(() => {
     translation-key="CUSTOM_TOOLS"
     @delete-success="onDeleteSuccess"
   />
+  <ImportToolsetDialog ref="importDialogRef" @imported="fetchCustomTools()" />
 
   <Dialog
     ref="disableDialogRef"

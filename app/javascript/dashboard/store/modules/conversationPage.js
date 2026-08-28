@@ -7,6 +7,12 @@ const state = {
     all: 0,
     appliedFilters: 0,
   },
+  loadedCount: {
+    me: 0,
+    unassigned: 0,
+    all: 0,
+    appliedFilters: 0,
+  },
   hasEndReached: {
     me: false,
     unassigned: false,
@@ -21,14 +27,17 @@ export const getters = {
   getCurrentPageFilter: $state => filter => {
     return $state.currentPage[filter];
   },
+  getLoadedCountFilter: $state => filter => {
+    return $state.loadedCount[filter];
+  },
   getCurrentPage: $state => {
     return $state.currentPage;
   },
 };
 
 export const actions = {
-  setCurrentPage({ commit }, { filter, page }) {
-    commit(types.default.SET_CURRENT_PAGE, { filter, page });
+  setCurrentPage({ commit }, pageData) {
+    commit(types.default.SET_CURRENT_PAGE, pageData);
   },
   setEndReached({ commit }, { filter }) {
     commit(types.default.SET_CONVERSATION_END_REACHED, { filter });
@@ -39,20 +48,23 @@ export const actions = {
 };
 
 export const mutations = {
-  [types.default.SET_CURRENT_PAGE]: ($state, { filter, page }) => {
+  [types.default.SET_CURRENT_PAGE]: (
+    $state,
+    { filter, page, loadedCount = 0 }
+  ) => {
     $state.currentPage = {
       ...$state.currentPage,
       [filter]: page,
     };
+    $state.loadedCount = {
+      ...$state.loadedCount,
+      [filter]:
+        page === 1
+          ? loadedCount
+          : ($state.loadedCount[filter] || 0) + loadedCount,
+    };
   },
   [types.default.SET_CONVERSATION_END_REACHED]: ($state, { filter }) => {
-    if (filter === 'all') {
-      $state.hasEndReached = {
-        ...$state.hasEndReached,
-        unassigned: true,
-        me: true,
-      };
-    }
     $state.hasEndReached = {
       ...$state.hasEndReached,
       [filter]: true,
@@ -71,6 +83,12 @@ export const mutations = {
       unassigned: false,
       all: false,
       appliedFilters: false,
+    };
+    $state.loadedCount = {
+      me: 0,
+      unassigned: 0,
+      all: 0,
+      appliedFilters: 0,
     };
   },
 };

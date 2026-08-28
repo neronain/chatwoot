@@ -1,7 +1,17 @@
 import types from '../../../mutation-types';
 
-export const setPageFilter = ({ dispatch, filter, page, markEndReached }) => {
-  dispatch('conversationPage/setCurrentPage', { filter, page }, { root: true });
+export const setPageFilter = ({
+  dispatch,
+  filter,
+  page,
+  loadedCount,
+  markEndReached,
+}) => {
+  dispatch(
+    'conversationPage/setCurrentPage',
+    { filter, page, loadedCount },
+    { root: true }
+  );
   if (markEndReached) {
     dispatch('conversationPage/setEndReached', { filter }, { root: true });
   }
@@ -61,10 +71,12 @@ export const buildConversationList = (
   );
   context.commit(types.CLEAR_LIST_LOADING_STATUS);
   setContacts(context.commit, conversationList);
+
   setPageFilter({
     dispatch: context.dispatch,
     filter: filterType,
     page: requestPayload.page,
+    loadedCount: conversationList.length,
     markEndReached: !conversationList.length,
   });
 };

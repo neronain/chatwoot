@@ -31,6 +31,8 @@ export const hasMessageFailedWithExternalError = pendingMessage => {
   return status === MESSAGE_STATUS.FAILED && externalError !== '';
 };
 
+let conversationListRequestId = 0;
+
 // actions
 const actions = {
   getConversation: async ({ commit }, conversationId) => {
@@ -44,12 +46,17 @@ const actions = {
   },
 
   fetchAllConversations: async ({ commit, state, dispatch }) => {
+    conversationListRequestId += 1;
+    const requestId = conversationListRequestId;
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const params = state.conversationFilters;
       const {
         data: { data },
       } = await ConversationApi.get(params);
+
+      if (requestId !== conversationListRequestId) return;
+
       buildConversationList(
         { commit, dispatch },
         params,
@@ -79,6 +86,10 @@ const actions = {
 
   emptyAllConversations({ commit }) {
     commit(types.EMPTY_ALL_CONVERSATION);
+  },
+
+  resetConversationList({ commit }) {
+    commit(types.RESET_CONVERSATION_LIST);
   },
 
   clearSelectedState({ commit }) {

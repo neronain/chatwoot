@@ -45,6 +45,7 @@ import {
   isOnParticipatingView,
   isOnUnattendedView,
 } from '../store/modules/conversations/helpers/actionHelpers';
+import { sortComparator } from '../store/modules/conversations/helpers';
 import {
   getUserPermissions,
   filterItemsByPermission,
@@ -205,6 +206,10 @@ const currentPage = useFunctionGetter(
   'conversationPage/getCurrentPageFilter',
   activeAssigneeTab
 );
+const activeAssigneeTabLoadedCount = useFunctionGetter(
+  'conversationPage/getLoadedCountFilter',
+  activeAssigneeTab
+);
 const currentFiltersPage = useFunctionGetter(
   'conversationPage/getCurrentPageFilter',
   currentPageFilterKey
@@ -213,7 +218,6 @@ const hasCurrentPageEndReached = useFunctionGetter(
   'conversationPage/getHasEndReached',
   currentPageFilterKey
 );
-
 const conversationCustomAttributes = useFunctionGetter(
   'attributes/getAttributesByModel',
   'conversation_attribute'
@@ -339,18 +343,24 @@ const conversationList = computed(() => {
     localConversationList = [...chatLists.value];
   }
 
+  if (!hasAppliedFiltersOrActiveFolders.value) {
+    localConversationList =
+      activeSortBy.value === wootConstants.SORT_BY_TYPE.UNREAD
+        ? sortByUnreadStatus(localConversationList)
+        : localConversationList.sort((a, b) =>
+            sortComparator(a, b, activeSortBy.value)
+          );
+    localConversationList = localConversationList.slice(
+      0,
+      activeAssigneeTabLoadedCount.value
+    );
+  }
+
   if (activeFolder.value) {
     const { payload } = activeFolder.value.query;
     localConversationList = localConversationList.filter(conversation => {
       return matchesFilters(conversation, payload);
     });
-  }
-
-  if (
-    !hasAppliedFiltersOrActiveFolders.value &&
-    activeSortBy.value === wootConstants.SORT_BY_TYPE.UNREAD
-  ) {
-    localConversationList = sortByUnreadStatus(localConversationList);
   }
 
   return localConversationList;

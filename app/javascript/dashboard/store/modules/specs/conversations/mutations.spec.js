@@ -13,6 +13,21 @@ vi.mock('shared/helpers/mitt', () => ({
 import { emitter } from 'shared/helpers/mitt';
 
 describe('#mutations', () => {
+  describe('#RESET_CONVERSATION_LIST', () => {
+    it('keeps only the selected conversation', () => {
+      const selectedConversation = { id: 1, messages: [{ id: 1 }] };
+      const state = {
+        allConversations: [selectedConversation, { id: 2 }],
+        selectedChatId: 1,
+      };
+
+      mutations[types.RESET_CONVERSATION_LIST](state);
+
+      expect(state.allConversations).toEqual([selectedConversation]);
+      expect(state.selectedChatId).toBe(1);
+    });
+  });
+
   describe('#EMPTY_ALL_CONVERSATION', () => {
     it('empty conversations', () => {
       const state = { allConversations: [{ id: 1 }], selectedChatId: 1 };

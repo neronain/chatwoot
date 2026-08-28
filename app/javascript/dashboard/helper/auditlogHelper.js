@@ -37,6 +37,7 @@ const translationKeys = {
   'teammember:destroy': `AUDIT_LOGS.TEAM_MEMBER.REMOVE`,
   'account:update': `AUDIT_LOGS.ACCOUNT.EDIT`,
   'conversation:destroy': `AUDIT_LOGS.CONVERSATION.DELETE`,
+  'message:destroy': `AUDIT_LOGS.MESSAGE.DELETE`,
 };
 
 function extractAttrChange(attrChange) {
@@ -172,6 +173,11 @@ export function generateTranslationPayload(auditLogItem, agentList) {
   if (auditableType === 'conversation' && action === 'destroy') {
     translationPayload.id =
       auditLogItem.audited_changes?.display_id || auditLogItem.auditable_id;
+  }
+
+  if (auditableType === 'message' && action === 'destroy') {
+    translationPayload.conversationId =
+      auditLogItem.audited_changes?.display_id;
   }
 
   if (auditableType === 'accountuser') {

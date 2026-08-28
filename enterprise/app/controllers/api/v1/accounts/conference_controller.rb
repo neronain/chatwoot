@@ -1,6 +1,7 @@
 class Api::V1::Accounts::ConferenceController < Api::V1::Accounts::BaseController
   before_action :set_voice_inbox_for_conference
   rescue_from CustomExceptions::CallAlreadyAccepted, with: :render_call_already_accepted
+  rescue_from CustomExceptions::CallTerminationInProgress, with: :render_call_termination_in_progress
 
   def token
     render json: Voice::Provider::Twilio::TokenService.new(
@@ -16,8 +17,6 @@ class Api::V1::Accounts::ConferenceController < Api::V1::Accounts::BaseControlle
     conference_service = Voice::Provider::Twilio::ConferenceService.new(call: call)
     conference_sid = conference_service.ensure_conference_sid
     conference_service.mark_agent_joined(user: current_user)
-    # voice_call.accepted broadcasts from Voice::Conference::Manager#join_agent! once
-    # Twilio confirms the leg joined, not here — joinClientCall can still fail after this.
 
     render json: {
       status: 'success',
@@ -29,11 +28,22 @@ class Api::V1::Accounts::ConferenceController < Api::V1::Accounts::BaseControlle
 
   def destroy
     call = resolve_call!
-    # Tear down provider side first so a teardown failure leaves the call repairable.
-    Voice::Provider::Twilio::ConferenceService.new(call: call).end_conference
-    finalize_call!(call)
-    # Account-wide, so every other tab/agent stops showing this call as ringing/active —
-    # matches the equivalent WhatsApp broadcast (Whatsapp::CallService#broadcast).
+    conference_service = Voice::Provider::Twilio::ConferenceService.new(call: call)
+    termination = claim_termination!(call)
+
+    begin
+      begin
+        conference_service.end_provider_call
+      rescue StandardError
+        suppress_initiating_agent_disconnect!(call)
+        raise
+      end
+      finalize_call!(call, termination)
+      conference_service.complete_conference
+    ensure
+      release_termination!(call, termination[:token])
+    end
+
     call.broadcast_voice_call_event(:ended, status: call.display_status)
     render json: { status: 'success', id: call.conversation.display_id }
   end
@@ -67,28 +77,68 @@ class Api::V1::Accounts::ConferenceController < Api::V1::Accounts::BaseControlle
     render json: { error: error.message }, status: :conflict
   end
 
-  # Always persist a terminal status under a row lock before the :ended broadcast fires —
-  # otherwise a delayed join webhook can still pass Manager#join_agent!'s terminal? guard
-  # and broadcast voice_call.accepted after voice_call.ended. Mirrors Whatsapp::CallService#terminate.
-  # Routed through CallStatus::Manager (not a bare update!) so ended_at/duration_seconds are set here —
-  # the async Twilio webhook that would normally set them now finds the call already terminal and bails.
-  def finalize_call!(call)
-    status = nil
+  def render_call_termination_in_progress(error)
+    render json: {
+      error: error.message,
+      code: 'call_termination_in_progress'
+    }, status: :locked
+  end
+
+  def suppress_initiating_agent_disconnect!(call)
+    agent_call_sid = params[:agent_call_sid].presence
+    return if agent_call_sid.blank?
+
+    call.with_lock { Voice::CallTerminationGuard.suppress_local_disconnect!(call, agent_call_sid) }
+  end
+
+  def claim_termination!(call)
+    termination = nil
     call.with_lock do
       next if call.terminal?
 
-      if call.ringing? && call.accepted_by_agent_id.nil?
-        status = 'rejected'
-        call.update!(end_reason: 'agent_rejected', accepted_by_agent_id: Current.user.id)
-      elsif call.in_progress?
-        status = 'completed'
-        call.update!(end_reason: 'agent_hangup')
-      else
-        status = 'no_answer'
-        call.update!(end_reason: 'agent_hangup')
-      end
-      Voice::CallStatus::Manager.new(call: call).process_status_update(status)
+      Voice::CallTerminationGuard.clear_stale!(call)
+      raise CustomExceptions::CallTerminationInProgress.new({}) if Voice::CallTerminationGuard.active?(call)
+
+      termination = { token: SecureRandom.uuid, intent: termination_intent_for(call) }
+      call.update!(meta: Voice::CallTerminationGuard.claim_meta(call, token: termination[:token]))
     end
-    Voice::CallMessageBuilder.new(call).update_status!(status: status, agent: Current.user) if status
+    termination || { token: nil, intent: nil }
+  end
+
+  def termination_intent_for(call)
+    if call.ringing? && call.accepted_by_agent_id.nil?
+      { status: 'rejected', end_reason: 'agent_rejected', accepted_by_agent_id: Current.user.id }
+    elsif call.in_progress?
+      { status: 'completed', end_reason: 'agent_hangup' }
+    else
+      { status: 'no_answer', end_reason: 'agent_hangup' }
+    end
+  end
+
+  def release_termination!(call, token)
+    return if token.blank?
+
+    call.with_lock { Voice::CallTerminationGuard.release!(call, token) }
+  end
+
+  def finalize_call!(call, termination)
+    intent = termination[:intent]
+    token = termination[:token]
+    return if intent.blank? || token.blank?
+
+    applied = false
+    call.with_lock do
+      next if call.terminal?
+      next unless Voice::CallTerminationGuard.owned_by?(call, token)
+
+      attrs = { end_reason: intent[:end_reason] }
+      attrs[:accepted_by_agent_id] = intent[:accepted_by_agent_id] if intent[:accepted_by_agent_id]
+      call.update!(attrs)
+      Voice::CallStatus::Manager.new(call: call).process_status_update(
+        intent[:status], allow_during_termination: true
+      )
+      applied = true
+    end
+    Voice::CallMessageBuilder.new(call).update_status!(status: intent[:status], agent: Current.user) if applied
   end
 end

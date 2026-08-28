@@ -69,6 +69,32 @@ RSpec.describe Voice::StatusUpdateService do
     expect(call.reload.status).to eq('no_answer')
   end
 
+  it 'ignores terminal callbacks while an agent-initiated provider teardown is pending' do
+    call.update!(meta: call.meta.merge('agent_termination_token' => 'termination-1'))
+
+    described_class.new(
+      account: account,
+      call_sid: call_sid,
+      call_status: 'canceled'
+    ).perform
+
+    expect(call.reload.status).to eq('ringing')
+  end
+
+  it 'ignores nonterminal callbacks while agent termination is pending' do
+    call.update!(meta: call.meta.merge('agent_termination_token' => 'termination-1'))
+
+    described_class.new(
+      account: account,
+      call_sid: call_sid,
+      call_status: 'in-progress'
+    ).perform
+
+    call.reload
+    expect(call.status).to eq('ringing')
+    expect(call.started_at).to be_nil
+  end
+
   it 'no-ops when no Call matches the provided call_sid' do
     expect do
       described_class.new(account: account, call_sid: 'UNKNOWN', call_status: 'busy').perform

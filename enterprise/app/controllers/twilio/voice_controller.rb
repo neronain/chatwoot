@@ -45,7 +45,8 @@ class Twilio::VoiceController < ApplicationController
     Voice::Conference::Manager.new(
       call: call,
       event: event,
-      participant_label: participant_label
+      participant_label: participant_label,
+      participant_call_sid: twilio_call_sid
     ).process
 
     head :no_content
@@ -128,8 +129,9 @@ class Twilio::VoiceController < ApplicationController
     parent_sid = params['ParentCallSid'].presence
     lookup_sid = direction == 'outbound-dial' ? parent_sid || call_sid : call_sid
     call = inbox_calls.find_by!(provider_call_id: lookup_sid)
+    return call if parent_sid.blank?
 
-    call.update!(parent_call_sid: parent_sid) if parent_sid.present? && call.parent_call_sid != parent_sid
+    call.with_lock { call.update!(parent_call_sid: parent_sid) if call.parent_call_sid != parent_sid }
     call
   end
 
@@ -160,10 +162,10 @@ class Twilio::VoiceController < ApplicationController
   end
 
   def ensure_conference_sid!(call)
-    return call.conference_sid if call.conference_sid.present?
-
-    call.update!(conference_sid: call.default_conference_sid)
-    call.conference_sid
+    call.with_lock do
+      call.update!(conference_sid: call.default_conference_sid) if call.conference_sid.blank?
+      call.conference_sid
+    end
   end
 
   def participant_label_for(from_number)
@@ -189,13 +191,16 @@ class Twilio::VoiceController < ApplicationController
   end
 
   # Twilio's recording webhook only sends its internal ConferenceSid (CF...),
-  # not our FriendlyName. Persist Twilio's id the first time we see it on a
-  # conference event so the recording lookup can match later.
+  # not our FriendlyName. Persist Twilio's id under the Call row lock so a webhook
+  # that loaded a stale JSON meta value cannot clobber an in-flight teardown token.
   def persist_twilio_conference_sid!(call, sid)
     return if sid.blank?
-    return if call.twilio_conference_sid == sid
 
-    call.update!(twilio_conference_sid: sid)
+    call.with_lock do
+      next if call.twilio_conference_sid == sid
+
+      call.update!(twilio_conference_sid: sid)
+    end
   end
 
   def set_inbox!

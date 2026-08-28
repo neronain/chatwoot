@@ -15,7 +15,8 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
       Voice::Provider::Twilio::ConferenceService,
       ensure_conference_sid: 'CF123',
       mark_agent_joined: true,
-      end_conference: true
+      end_provider_call: true,
+      complete_conference: true
     )
   end
 
@@ -32,7 +33,6 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
     context 'when unauthenticated' do
       it 'returns unauthorized' do
         get "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference/token"
-
         expect(response).to have_http_status(:unauthorized)
       end
     end
@@ -60,7 +60,6 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
     context 'when unauthenticated' do
       it 'returns unauthorized' do
         post "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference"
-
         expect(response).to have_http_status(:unauthorized)
       end
     end
@@ -68,14 +67,8 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
     context 'when authenticated agent with inbox access' do
       before do
         create(:inbox_member, inbox: voice_inbox, user: agent)
-        create(
-          :call,
-          account: account,
-          inbox: voice_inbox,
-          conversation: conversation,
-          contact: conversation.contact,
-          provider_call_id: 'CALL123'
-        )
+        create(:call, account: account, inbox: voice_inbox, conversation: conversation,
+                      contact: conversation.contact, provider_call_id: 'CALL123')
       end
 
       it 'resolves the Call by call_sid and invokes the conference service' do
@@ -91,6 +84,18 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
         expect(conference_service).to have_received(:mark_agent_joined)
       end
 
+      it 'returns a transient locked response when teardown is already in progress' do
+        allow(conference_service).to receive(:mark_agent_joined)
+          .and_raise(CustomExceptions::CallTerminationInProgress.new({}))
+
+        post "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+             headers: agent.create_new_auth_token,
+             params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:locked)
+        expect(response.parsed_body['code']).to eq('call_termination_in_progress')
+      end
+
       it 'rejects the request when call_sid is missing' do
         post "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
              headers: agent.create_new_auth_token,
@@ -103,14 +108,8 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
       it 'does not allow accessing calls from inboxes without access' do
         other_inbox = create(:inbox, account: account)
         other_conversation = create(:conversation, account: account, inbox: other_inbox)
-        create(
-          :call,
-          account: account,
-          inbox: other_inbox,
-          conversation: other_conversation,
-          contact: other_conversation.contact,
-          provider_call_id: 'OTHER123'
-        )
+        create(:call, account: account, inbox: other_inbox, conversation: other_conversation,
+                      contact: other_conversation.contact, provider_call_id: 'OTHER123')
 
         post "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
              headers: agent.create_new_auth_token,
@@ -125,7 +124,6 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
     context 'when unauthenticated' do
       it 'returns unauthorized' do
         delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference"
-
         expect(response).to have_http_status(:unauthorized)
       end
     end
@@ -133,30 +131,104 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
     context 'when authenticated agent with inbox access' do
       before do
         create(:inbox_member, inbox: voice_inbox, user: agent)
-        create(
-          :call,
-          account: account,
-          inbox: voice_inbox,
-          conversation: conversation,
-          contact: conversation.contact,
-          provider_call_id: 'CALL123'
-        )
+        create(:call, account: account, inbox: voice_inbox, conversation: conversation,
+                      contact: conversation.contact, provider_call_id: 'CALL123', direction: :outgoing)
       end
 
-      it 'ends the conference and marks a pre-pickup hangup as rejected' do
+      it 'ends the provider call and marks a pre-pickup outbound hangup as rejected' do
         delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
                headers: agent.create_new_auth_token,
                params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
 
         expect(response).to have_http_status(:ok)
         expect(response.parsed_body['id']).to eq(conversation.display_id)
-        expect(conference_service).to have_received(:end_conference)
+        expect(conference_service).to have_received(:end_provider_call)
+        expect(conference_service).to have_received(:complete_conference)
         call = Call.find_by(provider_call_id: 'CALL123')
         expect(call.status).to eq('rejected')
         expect(call.end_reason).to eq('agent_rejected')
       end
 
-      it 'marks an in-progress call as completed with duration, instead of leaving it non-terminal' do
+      it 'keeps the local call frozen until provider teardown succeeds' do
+        allow(conference_service).to receive(:end_provider_call) do
+          call = Call.find_by(provider_call_id: 'CALL123')
+          expect(call).not_to be_terminal
+          expect(call.meta['agent_termination_token']).to be_present
+        end
+
+        delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+               headers: agent.create_new_auth_token,
+               params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:ok)
+        call = Call.find_by(provider_call_id: 'CALL123')
+        expect(call).to be_terminal
+        expect(call.meta['agent_termination_token']).to be_nil
+      end
+
+      it 'rejects a concurrent teardown without clearing the existing owner token' do
+        call = Call.find_by(provider_call_id: 'CALL123')
+        call.update!(meta: call.meta.merge('agent_termination_token' => 'owner-token'))
+
+        delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+               headers: agent.create_new_auth_token,
+               params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:locked)
+        expect(response.parsed_body['code']).to eq('call_termination_in_progress')
+        expect(response.parsed_body['error']).to eq('Call termination is already in progress')
+        expect(call.reload.meta['agent_termination_token']).to eq('owner-token')
+        expect(conference_service).not_to have_received(:end_provider_call)
+        expect(conference_service).not_to have_received(:complete_conference)
+      end
+
+      it 'leaves the local call repairable when provider teardown fails' do
+        provider_error = StandardError.new('provider teardown failed')
+        allow(conference_service).to receive(:end_provider_call).and_raise(provider_error)
+
+        delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+               headers: agent.create_new_auth_token,
+               params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:internal_server_error)
+        call = Call.find_by(provider_call_id: 'CALL123')
+        expect(call).not_to be_terminal
+        expect(call.meta['agent_termination_token']).to be_nil
+        expect(conference_service).not_to have_received(:complete_conference)
+      end
+
+      it 'keeps the local call terminal when conference cleanup fails after provider teardown' do
+        cleanup_error = StandardError.new('conference cleanup failed')
+        allow(conference_service).to receive(:complete_conference).and_raise(cleanup_error)
+
+        delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+               headers: agent.create_new_auth_token,
+               params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:internal_server_error)
+        call = Call.find_by(provider_call_id: 'CALL123')
+        expect(call).to be_terminal
+        expect(call.status).to eq('rejected')
+        expect(call.end_reason).to eq('agent_rejected')
+        expect(call.meta['agent_termination_token']).to be_nil
+      end
+
+      it 'marks an incoming rejection as rejected after provider teardown' do
+        call = Call.find_by(provider_call_id: 'CALL123')
+        call.update!(direction: :incoming)
+
+        delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
+               headers: agent.create_new_auth_token,
+               params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
+
+        expect(response).to have_http_status(:ok)
+        expect(conference_service).to have_received(:end_provider_call)
+        call.reload
+        expect(call.status).to eq('rejected')
+        expect(call.end_reason).to eq('agent_rejected')
+      end
+
+      it 'marks an in-progress call as completed after provider teardown' do
         call = Call.find_by(provider_call_id: 'CALL123')
         call.update!(status: 'in_progress', accepted_by_agent_id: agent.id, started_at: 30.seconds.ago)
 
@@ -165,6 +237,7 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
                params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
 
         expect(response).to have_http_status(:ok)
+        expect(conference_service).to have_received(:end_provider_call)
         call.reload
         expect(call.status).to eq('completed')
         expect(call.end_reason).to eq('agent_hangup')
@@ -173,7 +246,7 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
         expect(call.ended_at).to be_present
       end
 
-      it 'marks a claimed-but-not-yet-connected call as no_answer instead of leaving it ringing' do
+      it 'marks a claimed-but-not-yet-connected outbound call as no_answer' do
         call = Call.find_by(provider_call_id: 'CALL123')
         call.update!(accepted_by_agent_id: agent.id)
 
@@ -182,6 +255,7 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
                params: { conversation_id: conversation.display_id, call_sid: 'CALL123' }
 
         expect(response).to have_http_status(:ok)
+        expect(conference_service).to have_received(:end_provider_call)
         call.reload
         expect(call.status).to eq('no_answer')
         expect(call.end_reason).to eq('agent_hangup')
@@ -191,14 +265,8 @@ RSpec.describe Api::V1::Accounts::ConferenceController, type: :request do
       it 'does not allow ending conferences for calls from inboxes without access' do
         other_inbox = create(:inbox, account: account)
         other_conversation = create(:conversation, account: account, inbox: other_inbox)
-        create(
-          :call,
-          account: account,
-          inbox: other_inbox,
-          conversation: other_conversation,
-          contact: other_conversation.contact,
-          provider_call_id: 'OTHER123'
-        )
+        create(:call, account: account, inbox: other_inbox, conversation: other_conversation,
+                      contact: other_conversation.contact, provider_call_id: 'OTHER123')
 
         delete "/api/v1/accounts/#{account.id}/inboxes/#{voice_inbox.id}/conference",
                headers: agent.create_new_auth_token,

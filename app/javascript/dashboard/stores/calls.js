@@ -74,7 +74,14 @@ export const useCallsStore = defineStore('calls', {
       this.calls = this.calls.map(call => ({
         ...call,
         isActive: call.callSid === callSid,
+        teardownFailed: call.callSid === callSid ? false : call.teardownFailed,
       }));
+    },
+
+    markCallTeardownFailed(callSid) {
+      this.calls = this.calls.map(call =>
+        call.callSid === callSid ? { ...call, teardownFailed: true } : call
+      );
     },
 
     clearActiveCall() {

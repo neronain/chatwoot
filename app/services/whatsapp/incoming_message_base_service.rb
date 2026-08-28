@@ -73,7 +73,7 @@ class Whatsapp::IncomingMessageBaseService
 
     process_in_reply_to(message)
 
-    message_type == 'contacts' ? create_contact_messages(message) : create_regular_message(message)
+    message_type == 'contacts' ? create_contact_messages(process_contact_info_response(message)) : create_regular_message(message)
   end
 
   # WhatsApp delivers messages it cannot render (e.g. coexistence companion-device syncs that
@@ -194,14 +194,14 @@ class Whatsapp::IncomingMessageBaseService
   end
 
   def attach_contact(contact)
-    phones = contact[:phones]
-    phones = [{ phone: 'Phone number is not available' }] if phones.blank?
+    phones = contact[:phones].presence || [{ phone: 'Phone number is not available' }]
 
     name_info = contact['name'] || {}
     contact_meta = {
       firstName: name_info['first_name'],
       lastName: name_info['last_name']
     }.compact
+    contact_meta[:isContactInfoResponse] = true if contact['origin'] == 'contact_request'
 
     phones.each do |phone|
       @message.attachments.new(

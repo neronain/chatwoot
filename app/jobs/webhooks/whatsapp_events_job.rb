@@ -57,7 +57,15 @@ class Webhooks::WhatsappEventsJob < MutexApplicationJob
   #     "changes": [{
   #       "field": "smb_message_echoes",
   #       "value": {
-  #         "message_echoes": [{ "from": "971545296927", "to": "919745786257", "id": "wamid...", "text": { "body": "Hi" } }]
+  #         "contacts": [{
+  #           "wa_id": "919745786257", "user_id": "IN.2081978709342942",
+  #           "parent_user_id": "IN.ENT.11815799212886844830"
+  #         }],
+  #         "message_echoes": [{
+  #           "from": "971545296927", "to": "919745786257", "to_user_id": "IN.2081978709342942",
+  #           "to_parent_user_id": "IN.ENT.11815799212886844830",
+  #           "id": "wamid...", "text": { "body": "Hi" }
+  #         }]
   #       }
   #     }]
   #   }]
@@ -66,8 +74,9 @@ class Webhooks::WhatsappEventsJob < MutexApplicationJob
   # Key differences:
   # - field: "smb_message_echoes" instead of "messages"
   # - message_echoes[] instead of messages[]
-  # - "from" is the business number, "to" is the contact (reversed from regular messages)
-  # - No "contacts" array in echo payload
+  # - "from" is the business number; "to" is the contact phone and can be omitted
+  # - "to_user_id" is the contact BSUID; "to_parent_user_id" is included when parent BSUIDs are enabled
+  # - contacts[] contains the same contact identifiers
   def message_echo_event?(params)
     params.dig(:entry, 0, :changes, 0, :field) == 'smb_message_echoes'
   end
@@ -92,8 +101,18 @@ class Webhooks::WhatsappEventsJob < MutexApplicationJob
   def contact_sender_id(params)
     value = params.dig(:entry, 0, :changes, 0, :value) || params
     return contact_sender_id_from_message_echoes(value[:message_echoes]) if value[:message_echoes].present?
+    return contact_sender_id_from_user_id_update(value[:user_id_update]) if value[:user_id_update].present?
 
     contact_sender_id_from_messages(value[:messages], value[:contacts])
+  end
+
+  # An id rotation races with the first message that arrives under the new identifier,
+  # so it locks on the current values to serialize with it.
+  def contact_sender_id_from_user_id_update(user_id_update)
+    update = user_id_update&.first
+    return if update.blank?
+
+    [update.dig(:parent_user_id, :current), update.dig(:user_id, :current), update[:wa_id]].compact_blank.first
   end
 
   # Echo payloads are outbound messages from the WhatsApp Business app, so `to`
